@@ -50,6 +50,10 @@ final class DaysTest extends TestCase
         // Feed: from the last feed, or one interval after the plant was added.
         self::assertSame('2031-02-09', Days::due(null, '2031-01-10', 30, true));
         self::assertSame('2031-03-31', Days::due('2031-03-01', '2031-01-10', 30, true));
+        // Feed counts from the day feeding was turned on when nothing logged falls due after it.
+        self::assertSame('2031-03-31', Days::due('2030-01-01', '2031-03-01', 30, true));
+        self::assertSame('2031-03-27', Days::due('2031-02-25', '2031-03-01', 30, true), 'fed shortly before it was turned on');
+        self::assertSame('2031-03-01', Days::due('2031-02-01', '2031-03-01', 28, true), 'due on the day it was turned on');
         self::assertSame(0, Days::overdue('2031-03-08', '2031-03-08'));
         self::assertSame(3, Days::overdue('2031-03-05', '2031-03-08'));
         self::assertSame(-2, Days::overdue('2031-03-10', '2031-03-08'));

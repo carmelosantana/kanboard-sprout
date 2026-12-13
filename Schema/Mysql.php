@@ -1,7 +1,7 @@
 <?php
 namespace Kanboard\Plugin\Sprout\Schema;
 
-const VERSION = 1;
+const VERSION = 2;
 
 function version_1(\PDO $pdo): void
 {
@@ -67,4 +67,11 @@ function version_1(\PDO $pdo): void
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
     $pdo->exec('CREATE INDEX sprout_handoff_list ON sprout_handoffs (project_id, status, ends_day)');
     $pdo->exec('CREATE INDEX sprout_handoff_to ON sprout_handoffs (to_id)');
+}
+
+/** The garden day feeding was turned on: the feed schedule counts from it. Existing schedules count from the plant's first day. */
+function version_2(\PDO $pdo): void
+{
+    $pdo->exec('ALTER TABLE sprout_plants ADD COLUMN feed_from CHAR(10) NULL');
+    $pdo->exec('UPDATE sprout_plants SET feed_from=created_day WHERE feed_every IS NOT NULL');
 }

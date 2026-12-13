@@ -16,11 +16,13 @@ integrations are optional.
 ## Use it
 
 1. Choose a project. **Add plant** asks for a name, a room, how often to water it in days, optionally how often to
-   feed it, who looks after it (or everyone) and notes. A new plant needs water the day it is added.
+   feed it, who looks after it (or everyone) and notes. A new plant needs water the day it is added. Feeding is due
+   one interval after it was turned on, whether that was when the plant was added or in a later edit.
 2. **Needs care** lists the plants whose water or feed is due today or late, grouped by room. Each row says how late
    it is, who looks after it and who watered it last. **Coming up** lists the rest with the next date.
 3. Tap **Water** (or **Feed**) once. The care is logged for today, the plant moves to **Coming up** and the page offers
-   **Undo**. The next date counts from the latest day care was logged.
+   **Undo**. The next date counts from the latest day care was logged. **Feed** appears only for plants with a
+   feeding schedule.
 4. A plant's page shows its schedule, its care history (the author or a project manager can remove an entry) and a
    form for care given on an earlier day, up to 60 days back. **Edit plant** changes its details. **Archive plant**
    takes it off the lists and keeps its history; **Undo** follows at once, and archived plants can be restored or
@@ -28,7 +30,8 @@ integrations are optional.
 5. Going away? **Hand off my plants** under **Trips**: pick a project member, the first and last day away, whether to
    include the shared plants nobody looks after, and a note. Sprout adds one task to the project's first column,
    assigned to them, starting on the first day and due on the last, with the expected care for each day and a link
-   back. While the trip runs the plants show who is covering. **Cancel trip** ends the cover; the task stays.
+   back. While the trip runs the plants show who is covering. **Cancel trip** ends the cover; the task stays. If the
+   person covering leaves the project, the plants show no cover and the trip says so.
 
 ### When two people care at once
 
@@ -70,7 +73,7 @@ Neither returns email addresses. There are no write methods.
 
 Deleting a project deletes its plants, care log, trips and garden zone. Deleting a user keeps their care entries as
 "a former member", makes plants they looked after shared and deletes trips they made or covered. Removing someone
-from a project ends their access at once; their entries stay. Deleting a plant deletes its history; trip tasks
+from a project ends their access at once; their entries stay and a trip they cover no longer covers. Deleting a plant deletes its history; trip tasks
 already on the board keep their text. If a trip's task is deleted, the trip offers **Create the task** again.
 Removing the plugin folder leaves the database tables in place.
 

@@ -3,6 +3,7 @@ namespace Kanboard\Plugin\Sprout\Test;
 
 use JsonRPC\Exception\AccessDeniedException;
 use Kanboard\Core\Security\Role;
+use Kanboard\Plugin\Sprout\Model\Days;
 use Kanboard\Plugin\Sprout\Plugin;
 use KanboardTests\units\Base;
 
@@ -197,7 +198,7 @@ final class GardenTest extends Base
     {
         $member = $this->user('member', Role::PROJECT_MEMBER);
         $this->as($this->lead);
-        $fern = $this->plant();
+        $fern = $this->plant(['feed_every' => '30']);
         $seen = $this->seen($fern);
         $id = $this->care($fern, 'water', $seen, null, $error, $repeat);
         self::assertGreaterThan(0, $id, (string)$error);
@@ -284,7 +285,7 @@ final class GardenTest extends Base
         $other = $this->user('other', Role::PROJECT_MEMBER);
         $viewer = $this->user('viewer', Role::PROJECT_VIEWER);
         $this->as($member);
-        $fern = $this->plant();
+        $fern = $this->plant(['feed_every' => '30']);
         $mine = $this->care($fern);
         $fed = $this->care($fern, 'feed');
         self::assertFalse($this->garden->plant($this->p, $fern)['needs']);
@@ -396,7 +397,7 @@ final class GardenTest extends Base
     {
         $this->garden->historyPage = 3;
         $member = $this->user('member', Role::PROJECT_MEMBER);
-        $fern = $this->plant();
+        $fern = $this->plant(['feed_every' => '30']);
         foreach (['2031-02-25', '2031-02-26', '2031-02-27', '2031-02-28'] as $day) {
             $this->care($fern, 'water', null, $day);
         }
@@ -588,5 +589,120 @@ final class GardenTest extends Base
         $this->container['api']->global = true;
         $this->expectException(AccessDeniedException::class);
         $handler->executeProcedure('getPlantCareLog', [$fern]);
+    }
+
+    private function details(int $plant, array $changes): array
+    {
+        $row = $this->container['db']->table('sprout_plants')->eq('id', $plant)->findOne();
+        return $changes + ['name' => $row['name'], 'room' => $row['room'], 'water_every' => (string)$row['water_every'],
+            'feed_every' => $row['feed_every'] === null ? '' : (string)$row['feed_every'],
+            'carer' => $row['carer_id'] === null ? '' : (string)$row['carer_id'], 'notes' => $row['notes']];
+    }
+
+    public function testFeedingCountsFromTheDayItWasTurnedOn(): void
+    {
+        $this->as($this->lead);
+        $this->garden->now = self::NOW - 300 * 86400;
+        $fern = $this->plant();
+        $orchid = $this->plant(['name' => 'Orchid', 'feed_every' => '14']);
+        self::assertSame('2030-05-05', $this->container['db']->table('sprout_plants')->eq('id', $orchid)->findOneColumn('feed_from'));
+        $this->garden->now = self::NOW;
+        $this->care($fern);
+        $edit = fn (array $changes) => self::assertTrue($this->garden->edit($this->p, $fern, $this->revision($fern),
+            $this->details($fern, $changes), $errors), json_encode($errors));
+
+        // Feeding turned on today for a plant added 300 days ago: due one interval from today, not overdue.
+        $edit(['feed_every' => '30']);
+        $plant = $this->garden->plant($this->p, $fern);
+        self::assertSame(['2031-03-31', -30, false], [$plant['feed']['due'], $plant['feed']['overdue'], $plant['needs']]);
+        // Other edits, and a new interval, keep the day it was turned on.
+        $this->garden->now = self::NOW + 5 * 86400;
+        $edit(['notes' => 'Rainwater', 'feed_every' => '20']);
+        self::assertSame('2031-03-21', $this->garden->plant($this->p, $fern)['feed']['due']);
+        // A feed logged since counts from its day.
+        self::assertGreaterThan(0, $this->care($fern, 'feed'));
+        self::assertSame('2031-03-26', $this->garden->plant($this->p, $fern)['feed']['due']);
+        // Off, then on again months later: the old feed no longer makes it overdue.
+        $edit(['feed_every' => '']);
+        self::assertNull($this->container['db']->table('sprout_plants')->eq('id', $fern)->findOneColumn('feed_from'));
+        $this->garden->now = self::NOW + 200 * 86400;
+        $edit(['feed_every' => '20']);
+        $plant = $this->garden->plant($this->p, $fern);
+        self::assertSame(['2031-09-17', '2031-10-07', -20], [$this->garden->today($this->p), $plant['feed']['due'], $plant['feed']['overdue']]);
+        // A plant that had feeding from the start still counts from the day it was added.
+        self::assertGreaterThan(0, $this->garden->plant($this->p, $orchid)['feed']['overdue']);
+    }
+
+    public function testFeedingAnchorMigration(): void
+    {
+        $columns = DB_DRIVER === 'sqlite'
+            ? array_column($this->container['db']->getConnection()->query('PRAGMA table_info(sprout_plants)')->fetchAll(\PDO::FETCH_ASSOC), 'name')
+            : $this->container['db']->getConnection()->query("SELECT column_name FROM information_schema.columns WHERE table_name='sprout_plants'")
+                ->fetchAll(\PDO::FETCH_COLUMN);
+        self::assertContains('feed_from', array_map('strtolower', $columns));
+        if (DB_DRIVER !== 'sqlite') {
+            return;
+        }
+        // Plants saved before the column existed count feeding from the day they were added.
+        $pdo = new \PDO('sqlite::memory:');
+        $pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        \Kanboard\Plugin\Sprout\Schema\version_1($pdo);
+        foreach ([['Fern', null], ['Orchid', 14]] as $i => [$name, $feed]) {
+            $pdo->prepare("INSERT INTO sprout_plants (project_id,name,room,water_every,feed_every,notes,created_day,form_key,created_at)
+                VALUES (1,?,'',7,?,'','2030-05-19',?,0)")->execute([$name, $feed, str_repeat((string)$i, 32)]);
+        }
+        \Kanboard\Plugin\Sprout\Schema\version_2($pdo);
+        self::assertSame(['Fern' => null, 'Orchid' => '2030-05-19'],
+            $pdo->query('SELECT name, feed_from FROM sprout_plants ORDER BY name')->fetchAll(\PDO::FETCH_KEY_PAIR));
+    }
+
+    public function testFeedNeedsAFeedingSchedule(): void
+    {
+        $this->as($this->lead);
+        $fern = $this->plant();
+        self::assertSame(0, $this->care($fern, 'feed', null, null, $error));
+        self::assertSame('Fern has no feeding schedule. Set one in Edit plant to log feeding.', $error);
+        self::assertSame(0, $this->care($fern, 'feed', null, '2031-02-27', $error));
+        self::assertSame('Fern has no feeding schedule. Set one in Edit plant to log feeding.', $error);
+        self::assertSame(0, $this->rows('sprout_care'));
+
+        // Feeding turned off after the page was drawn: the tap is refused.
+        $orchid = $this->plant(['name' => 'Orchid', 'feed_every' => '14']);
+        $seen = $this->seen($orchid, 'feed');
+        $this->race('INSERT INTO sprout_care', static fn () => "UPDATE sprout_plants SET feed_every=NULL WHERE id=$orchid");
+        self::assertSame(0, $this->care($orchid, 'feed', $seen, null, $error));
+        self::assertTrue($this->raced());
+        self::assertSame('Orchid has no feeding schedule. Set one in Edit plant to log feeding.', $error);
+        self::assertSame(0, $this->rows('sprout_care'));
+        // Water is unaffected.
+        self::assertGreaterThan(0, $this->care($fern));
+    }
+
+    public function testListsCostTheSameQueriesForFewOrManyRows(): void
+    {
+        $member = $this->user('member', Role::PROJECT_MEMBER);
+        $this->as($this->lead);
+        $fern = $this->plant(['name' => 'P0', 'feed_every' => '10']);
+        for ($i = 1; $i < 5; $i++) {
+            $this->plant(['name' => 'P'.$i, 'carer' => (string)$member]);
+        }
+        foreach (['2031-02-26', '2031-02-27'] as $day) {
+            $this->care($fern, 'water', null, $day);
+        }
+        foreach ([$this->lead, $member] as $user) {
+            $this->as($user);
+            $few = $this->statements(fn () => $this->garden->garden($this->p));
+            $fewHistory = $this->statements(fn () => $this->garden->history($this->p, $fern));
+            $this->as($this->lead);
+            for ($i = 5; $i < 40; $i++) {
+                $this->plant(['name' => 'Q'.$user.'-'.$i, 'feed_every' => '10']);
+            }
+            for ($d = 1; $d <= 20; $d++) {
+                $this->care($fern, 'feed', null, Days::add('2031-02-25', -$d - ($user === $member ? 20 : 0)));
+            }
+            $this->as($user);
+            self::assertSame($few, $this->statements(fn () => $this->garden->garden($this->p)), 'garden');
+            self::assertSame($fewHistory, $this->statements(fn () => $this->garden->history($this->p, $fern)), 'history');
+        }
     }
 }

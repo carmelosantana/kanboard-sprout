@@ -8,13 +8,15 @@ use PDOStatement;
 
 /**
  * Trips: one person hands the plants they look after to another for a run of days, with an optional task on the
- * board. The task is created after the handoff row commits, under a random reference stored on the row, so
- * listeners never run while Sprout holds a row and an interrupted creation never yields a second task.
+ * board. The task is created after the handoff row commits, under a timestamped random reference stored on the row,
+ * so listeners never run while Sprout holds a row and an interrupted creation never yields a second task.
  */
 final class Handoffs extends Base
 {
     /** Longest trip, first and last day included. */
     public const MAX_DAYS = 62;
+    /** Seconds after which a reserved reference with no task is taken to be from a request that never finished. */
+    public const ABANDONED_AFTER = 600;
     private const NOT_CREATED = 'Kanboard did not create the task. Use Create the task to try again.';
     private const UNSURE = 'Kanboard reported an error while creating the task. Check the board before you use Create the task,'
         .' which adds a new one.';
@@ -39,6 +41,35 @@ final class Handoffs extends Base
         $column = (int)$this->columnModel->getFirstColumnId($project);
         return $column && $this->helper->projectRole->canCreateTaskInColumn($project, $column)
             && $this->helper->user->hasProjectAccess('TaskCreationController', 'save', $project) ? $column : 0;
+    }
+
+    /** A fresh task reference: the time it was reserved, then 128 random bits. */
+    private function reference(): string
+    {
+        return 'sprout-'.$this->garden()->now().'-'.bin2hex(random_bytes(16));
+    }
+
+    /** A reference this many seconds old with no task came from a request that never finished, and may be replaced. */
+    private function abandoned(string $reference): bool
+    {
+        return !preg_match('/^sprout-(\d{10})-[0-9a-f]{32}$/D', $reference, $m)
+            || (int)$m[1] <= $this->garden()->now() - self::ABANDONED_AFTER;
+    }
+
+    /**
+     * Serializes trip writes per person until the transaction ends, so two requests cannot both find no overlap and
+     * insert. MySQL and PostgreSQL lock the person's user row; SQLite already runs one writing transaction at a time.
+     */
+    private function lockPerson(int $user): void
+    {
+        $lock = match (DB_DRIVER) {
+            'mysql' => 'FOR UPDATE',
+            'postgres' => 'FOR NO KEY UPDATE',
+            default => null,
+        };
+        if ($lock !== null) {
+            $this->run('SELECT id FROM users WHERE id=? '.$lock, [$user])->fetchAll();
+        }
     }
 
     public function canTask(int $project): bool
@@ -96,9 +127,10 @@ final class Handoffs extends Base
         }
         $shared = in_array($input['shared'] ?? '', ['1', 1, true, 'on'], true) ? 1 : 0;
         $want = in_array($input['task'] ?? '', ['1', 1, true, 'on'], true) && $this->column($project) > 0 ? 1 : 0;
-        $reference = $want ? 'sprout-'.bin2hex(random_bytes(16)) : null;
+        $reference = $want ? $this->reference() : null;
         $this->db->startTransaction();
         try {
+            $this->lockPerson($me);
             // One guarded insert: no other running or future trip of mine overlaps these days.
             $suffix = DB_DRIVER === 'mysql' ? ' ON DUPLICATE KEY UPDATE form_key=sprout_handoffs.form_key'
                 : ' ON CONFLICT (project_id, form_key) DO NOTHING';
@@ -144,11 +176,13 @@ final class Handoffs extends Base
         $tend = $garden->allowed($project, 'tend');
         $manager = $garden->allowed($project, 'manage');
         $canTask = $rows && $this->canTask($project);
+        $tenders = $rows ? $garden->tenders($project) : [];
         $list = [];
         foreach ($rows as $h) {
             $from = (int)$h['from_id'];
             $to = (int)$h['to_id'];
             $task = $this->task($h);
+            $waiting = $task === null && $h['task_ref'] !== null && !$this->abandoned($h['task_ref']);
             $list[] = [
                 'id' => (int)$h['id'], 'from_id' => $from, 'to_id' => $to,
                 'from' => Garden::name(['username' => $h['f_username'], 'name' => $h['f_name']]),
@@ -156,9 +190,11 @@ final class Handoffs extends Base
                 'starts' => $h['starts_day'], 'ends' => $h['ends_day'], 'shared' => (bool)(int)$h['shared'], 'note' => $h['note'],
                 'running' => $h['starts_day'] <= $today, 'revision' => (int)$h['revision'], 'task' => $task,
                 'can_cancel' => $tend && ($manager || $from === $me || $to === $me),
-                'pending' => $task === null && $h['task_ref'] !== null,
-                'can_task' => (bool)(int)$h['want_task'] && $task === null && $h['task_ref'] === null && $canTask
+                'pending' => $waiting,
+                'can_task' => (bool)(int)$h['want_task'] && $task === null && !$waiting && $canTask
                     && ($manager || $from === $me),
+                // The person covering left the project or lost a standard role: the plants show no cover.
+                'lost' => !isset($tenders[$to]),
             ];
         }
         return $list;
@@ -228,21 +264,22 @@ final class Handoffs extends Base
             }
             return true;
         }
-        if ($row['task_ref'] !== null) {
-            // A reserved reference with no task yet is a creation in flight: never replace it.
+        if ($row['task_ref'] !== null && !$this->abandoned($row['task_ref'])) {
+            // A recent reserved reference with no task yet is a creation in flight: never replace it.
             $error = self::IN_FLIGHT;
             return false;
         }
-        $reference = 'sprout-'.bin2hex(random_bytes(16));
+        // Claim the trip: no reference, or exactly the abandoned one read above.
+        $reference = $this->reference();
         $claimed = $this->run('UPDATE sprout_handoffs SET task_ref=?, task_id=NULL, revision=revision+1
-            WHERE id=? AND project_id=? AND revision=? AND status=? AND task_ref IS NULL', [$reference, $id, $project, $revision, 'active'])
-            ->rowCount() === 1;
+            WHERE id=? AND project_id=? AND revision=? AND status=? AND (task_ref IS NULL OR task_ref=?)',
+            [$reference, $id, $project, $revision, 'active', (string)$row['task_ref']])->rowCount() === 1;
         if (!$claimed) {
             $fresh = $this->db->table('sprout_handoffs')->eq('id', $id)->findOne();
             if ($fresh && $this->task($fresh)) {
                 return true;
             }
-            $error = $fresh && $fresh['task_ref'] !== null ? self::IN_FLIGHT : self::STALE;
+            $error = $fresh && $fresh['task_ref'] !== null && !$this->abandoned($fresh['task_ref']) ? self::IN_FLIGHT : self::STALE;
             return false;
         }
         $task = $this->createTask($this->db->table('sprout_handoffs')->eq('id', $id)->findOne(), $reference, $problem);
@@ -328,7 +365,8 @@ final class Handoffs extends Base
 
     /**
      * Creates the trip's task. The returned ID is trusted first, then the reserved reference; when neither finds it the
-     * reference is released, and if Kanboard threw, the message says to check the board before trying again.
+     * reference is released, and if Kanboard threw, the message says to check the board before trying again. The task
+     * counts as created when the guarded link matches or another request already linked this same task.
      */
     private function createTask(array $h, string $reference, ?string &$problem = null): int
     {
@@ -368,7 +406,8 @@ final class Handoffs extends Base
             return 0;
         }
         if ($this->run('UPDATE sprout_handoffs SET task_id=?, task_ref=NULL WHERE id=? AND task_ref=? AND task_id IS NULL',
-            [$task, $h['id'], $reference])->rowCount() === 1) {
+            [$task, $h['id'], $reference])->rowCount() === 1
+            || (int)$this->db->table('sprout_handoffs')->eq('id', $h['id'])->findOneColumn('task_id') === $task) {
             return $task;
         }
         $this->logger->warning('Sprout left task #'.$task.' unlinked: its trip changed while it was created');

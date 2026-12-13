@@ -80,7 +80,12 @@ final class Garden extends Base
     /** Actions: view, tend (standard roles), manage (managers), delete (needs the plant: its creator or a manager). */
     public function allowed(int $project, string $action, ?array $plant = null): bool
     {
-        $role = $this->role($project);
+        return $this->can($this->role($project), $project, $action, $plant);
+    }
+
+    /** allowed() for a role already looked up, so a list checks every row with one lookup. */
+    private function can(string $role, int $project, string $action, ?array $plant = null): bool
+    {
         if ($role === '') {
             return false;
         }
@@ -249,10 +254,12 @@ final class Garden extends Base
         try {
             $this->saveZone($project, $this->userZone(), false);
             $suffix = DB_DRIVER === 'mysql' ? ' ON DUPLICATE KEY UPDATE form_key=form_key' : ' ON CONFLICT (project_id, form_key) DO NOTHING';
-            $inserted = $this->run('INSERT INTO sprout_plants (project_id,name,room,water_every,feed_every,carer_id,notes,
-                created_day,created_by,archived,form_key,revision,created_at) VALUES (?,?,?,?,?,?,?,?,?,0,?,1,?)'.$suffix,
-                [$project, $fields['name'], $fields['room'], $fields['water_every'], $fields['feed_every'], $fields['carer_id'],
-                    $fields['notes'], $this->today($project), $this->me(), $key, $this->now()])->rowCount() === 1;
+            $today = $this->today($project);
+            $inserted = $this->run('INSERT INTO sprout_plants (project_id,name,room,water_every,feed_every,feed_from,carer_id,notes,
+                created_day,created_by,archived,form_key,revision,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,1,?)'.$suffix,
+                [$project, $fields['name'], $fields['room'], $fields['water_every'], $fields['feed_every'],
+                    $fields['feed_every'] === null ? null : $today, $fields['carer_id'], $fields['notes'], $today, $this->me(), $key,
+                    $this->now()])->rowCount() === 1;
             $id = $find();
             $duplicate = !$inserted;
             $this->db->closeTransaction();
@@ -300,8 +307,8 @@ final class Garden extends Base
         return $plants;
     }
 
-    /** Active handoffs running today: from user id => cover. */
-    private function covers(int $project, string $today): array
+    /** Active handoffs running today whose cover can still tend the garden ($tenders): from user id => cover. */
+    private function covers(int $project, string $today, array $tenders): array
     {
         $covers = [];
         $rows = $this->run('SELECT h.from_id, h.to_id, h.ends_day, h.shared, f.username AS f_username, f.name AS f_name,
@@ -309,6 +316,9 @@ final class Garden extends Base
             JOIN users t ON t.id=h.to_id WHERE h.project_id=? AND h.status=? AND h.starts_day<=? AND h.ends_day>=?
             ORDER BY h.id', [$project, 'active', $today, $today]);
         foreach ($rows as $h) {
+            if (!isset($tenders[(int)$h['to_id']])) {
+                continue;
+            }
             $covers[] = [
                 'from_id' => (int)$h['from_id'], 'shared' => (bool)(int)$h['shared'],
                 'cover' => ['id' => (int)$h['to_id'], 'name' => self::name(['username' => $h['t_username'], 'name' => $h['t_name']]),
@@ -334,9 +344,10 @@ final class Garden extends Base
             $care[(int)$c['plant_id']][$c['kind']] = $c;
         }
         $tenders = $this->tenders($project);
-        $covers = $this->covers($project, $today);
+        $covers = $this->covers($project, $today, $tenders);
         $me = $this->me();
-        $tend = $this->allowed($project, 'tend');
+        $role = $this->role($project);
+        $tend = $this->can($role, $project, 'tend');
         $plants = [];
         foreach ($rows as $row) {
             $id = (int)$row['id'];
@@ -345,7 +356,8 @@ final class Garden extends Base
                     return null;
                 }
                 $last = $care[$id][$kind] ?? null;
-                $due = Days::due($last['care_day'] ?? null, $row['created_day'], $every, $kind === 'feed');
+                $start = $kind === 'feed' ? (string)($row['feed_from'] ?? $row['created_day']) : $row['created_day'];
+                $due = Days::due($last['care_day'] ?? null, $start, $every, $kind === 'feed');
                 return [
                     'every' => $every, 'last_day' => $last['care_day'] ?? null, 'last_by' => $last ? self::name($last) : null,
                     'last_user_id' => isset($last['user_id']) ? (int)$last['user_id'] : null,
@@ -375,7 +387,7 @@ final class Garden extends Base
                 'seen' => ['water' => (int)($care[$id]['water']['seen'] ?? 0), 'feed' => (int)($care[$id]['feed']['seen'] ?? 0)],
                 'mine' => ($cover['id'] ?? $carer['id'] ?? null) === $me,
             ];
-            $plant['can'] = ['tend' => $tend, 'delete' => $this->allowed($project, 'delete', $plant)];
+            $plant['can'] = ['tend' => $tend, 'delete' => $this->can($role, $project, 'delete', $plant)];
             $plants[] = $plant;
         }
         return $plants;
@@ -407,11 +419,13 @@ final class Garden extends Base
             $fresh = ' AND NOT EXISTS (SELECT 1 FROM sprout_care n WHERE n.plant_id=p.id AND n.kind=? AND n.id>?)';
             array_push($args, $kind, max(0, $seen));
         }
+        // Feeding is logged only while the plant has a feeding schedule.
+        $scheduled = $kind === 'feed' ? ' AND p.feed_every IS NOT NULL' : '';
         $suffix = DB_DRIVER === 'mysql' ? ' ON DUPLICATE KEY UPDATE care_day=sprout_care.care_day'
             : ' ON CONFLICT (plant_id, kind, care_day) DO NOTHING';
         $written = $this->run('INSERT INTO sprout_care (plant_id,kind,care_day,user_id,created_at)
             SELECT p.id, ?, ?, '.$this->me().', '.$this->now().' FROM sprout_plants p
-            WHERE p.id=? AND p.project_id=? AND p.archived=0'.$fresh.$suffix, $args)->rowCount();
+            WHERE p.id=? AND p.project_id=? AND p.archived=0'.$scheduled.$fresh.$suffix, $args)->rowCount();
         $entry = $this->run('SELECT c.id, c.user_id, c.created_at, u.username, u.name FROM sprout_care c
             JOIN sprout_plants p ON p.id=c.plant_id LEFT JOIN users u ON u.id=c.user_id
             WHERE c.plant_id=? AND p.project_id=? AND c.kind=? AND c.care_day=?', [$plant, $project, $kind, $when])
@@ -426,6 +440,10 @@ final class Garden extends Base
         }
         if ((int)$row['archived']) {
             $error = 'This plant is archived. Restore it to log care.';
+            return 0;
+        }
+        if ($kind === 'feed' && $row['feed_every'] === null) {
+            $error = $row['name'].' has no feeding schedule. Set one in Edit plant to log feeding.';
             return 0;
         }
         [$label, $verb] = self::KINDS[$kind];
@@ -463,17 +481,18 @@ final class Garden extends Base
         $row = $this->run('SELECT c.id, c.plant_id, c.kind, c.care_day, c.user_id, c.created_at, p.name AS plant,
             u.username, u.name FROM sprout_care c JOIN sprout_plants p ON p.id=c.plant_id LEFT JOIN users u ON u.id=c.user_id
             WHERE c.id=? AND p.project_id=?', [$care, $project])->fetch(PDO::FETCH_ASSOC);
-        return $row ? $this->entryFields($project, $row) : null;
+        return $row ? $this->entryFields($project, $row, $this->role($project)) : null;
     }
 
-    private function entryFields(int $project, array $row): array
+    private function entryFields(int $project, array $row, string $role): array
     {
         $user = $row['user_id'] === null ? null : (int)$row['user_id'];
         return [
             'id' => (int)$row['id'], 'plant_id' => (int)$row['plant_id'], 'plant' => $row['plant'] ?? null,
             'kind' => $row['kind'], 'day' => $row['care_day'], 'user_id' => $user, 'name' => self::name($row),
             'at' => (int)$row['created_at'],
-            'can_remove' => $this->allowed($project, 'tend') && ($this->allowed($project, 'manage') || ($user !== null && $user === $this->me())),
+            'can_remove' => $this->can($role, $project, 'tend')
+                && ($this->can($role, $project, 'manage') || ($user !== null && $user === $this->me())),
         ];
     }
 
@@ -522,7 +541,8 @@ final class Garden extends Base
             $more = true;
             array_pop($rows);
         }
-        return array_map(fn (array $r) => $this->entryFields($project, $r), $rows);
+        $role = $this->role($project);
+        return array_map(fn (array $r) => $this->entryFields($project, $r, $role), $rows);
     }
 
     private function same(array $row, array $fields): bool
@@ -556,9 +576,12 @@ final class Garden extends Base
         if ($fields === null) {
             return false;
         }
+        // Feeding counts from the day it was turned on; the revision guard keeps $row the version being replaced.
+        $feedFrom = $fields['feed_every'] === null ? null
+            : ($row['feed_every'] === null ? $this->today($project) : (string)($row['feed_from'] ?? $row['created_day']));
         if ((int)$row['revision'] === $revision && $this->run('UPDATE sprout_plants SET name=?, room=?, water_every=?,
-            feed_every=?, carer_id=?, notes=?, revision=revision+1 WHERE id=? AND project_id=? AND revision=? AND archived=0',
-            [...array_values($fields), $id, $project, $revision])->rowCount() === 1) {
+            feed_every=?, carer_id=?, notes=?, feed_from=?, revision=revision+1 WHERE id=? AND project_id=? AND revision=?
+            AND archived=0', [...array_values($fields), $feedFrom, $id, $project, $revision])->rowCount() === 1) {
             return true;
         }
         if ($this->same($this->row($project, $id) ?? [], $fields)) {

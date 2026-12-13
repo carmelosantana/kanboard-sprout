@@ -128,6 +128,7 @@ $later = array_values(array_filter($plants, static fn ($p) => !$p['needs']));
                     <li>
                         <strong><?= $e($t['from']) ?> → <?= $e($t['to']) ?></strong>
                         <span><?= $e(Days::short($t['starts']).' to '.Days::short($t['ends'])) ?><?= $t['running'] ? ' · now' : '' ?><?= $t['shared'] ? ' · shared plants too' : '' ?></span>
+                        <?php if ($t['lost']): ?><span class="sprout-late"><?= $e($t['to'].' can no longer tend this garden, so nobody covers these plants.') ?></span><?php endif ?>
                         <?php if ($t['note'] !== ''): ?><span class="sprout-note"><?= $e($t['note']) ?></span><?php endif ?>
                         <span class="sprout-line">
                             <?php if ($t['task']): ?>

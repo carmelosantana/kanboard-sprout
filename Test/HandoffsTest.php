@@ -38,6 +38,12 @@ final class HandoffsTest extends Base
         return $this->handoffs->change($this->p, $id, $action, $revision ?? (int)$this->row($id)['revision'], $error, $notice);
     }
 
+    /** A task reference reserved at $at. */
+    private static function reference(int $at, string $fill = 'a'): string
+    {
+        return 'sprout-'.$at.'-'.str_repeat($fill, 32);
+    }
+
     private static function berlin(string $local): int
     {
         return (new DateTimeImmutable($local, new DateTimeZone('Europe/Berlin')))->getTimestamp();
@@ -290,7 +296,7 @@ final class HandoffsTest extends Base
         [$open, $row] = $seen;
         self::assertFalse($open);
         self::assertSame('active', $row['status']);
-        self::assertMatchesRegularExpression('/^sprout-[a-f0-9]{32}$/', (string)$row['task_ref']);
+        self::assertMatchesRegularExpression('/^sprout-'.self::NOW.'-[a-f0-9]{32}$/', (string)$row['task_ref']);
     }
 
     public function testATaskInAnotherProjectIsNeverTakenForTheTrip(): void
@@ -298,15 +304,16 @@ final class HandoffsTest extends Base
         $id = $this->trip(['task' => '']);
         $office = $this->container['projectModel']->create(['name' => 'Office']);
         $column = (int)$this->container['columnModel']->getFirstColumnId($office);
+        $reference = self::reference(self::NOW);
         $elsewhere = (int)$this->container['taskCreationModel']->create(['title' => 'Copied', 'project_id' => $office,
-            'column_id' => $column, 'reference' => 'sprout-'.str_repeat('a', 32)]);
+            'column_id' => $column, 'reference' => $reference]);
         // An unlinked reservation whose reference only a task in another project carries is still in flight here.
-        $this->container['db']->table('sprout_handoffs')->eq('id', $id)->update(['want_task' => 1, 'task_ref' => 'sprout-'.str_repeat('a', 32)]);
+        $this->container['db']->table('sprout_handoffs')->eq('id', $id)->update(['want_task' => 1, 'task_ref' => $reference]);
         $trip = $this->handoffs->upcoming($this->p)[0];
         self::assertSame([null, true, false], [$trip['task'], $trip['pending'], $trip['can_task']]);
         self::assertFalse($this->act($id, 'task', null, $error));
         self::assertStringContainsString('still creating', (string)$error);
-        self::assertSame('sprout-'.str_repeat('a', 32), $this->row($id)['task_ref'], 'the reservation is not replaced');
+        self::assertSame($reference, $this->row($id)['task_ref'], 'the reservation is not replaced');
         // A linked ID that now points into another project reads as no task.
         $this->container['db']->table('sprout_handoffs')->eq('id', $id)->update(['task_ref' => null, 'task_id' => $elsewhere]);
         self::assertNull($this->handoffs->upcoming($this->p)[0]['task']);
@@ -327,11 +334,12 @@ final class HandoffsTest extends Base
         $id = $this->trip();
         self::assertCount(0, $this->tasks());
         // Another request reserves its own reference between this retry's read and its claim.
-        $this->race('UPDATE sprout_handoffs SET task_ref', static fn () => "UPDATE sprout_handoffs SET task_ref='sprout-other' WHERE id=$id");
+        $other = self::reference(self::NOW);
+        $this->race('UPDATE sprout_handoffs SET task_ref', static fn () => "UPDATE sprout_handoffs SET task_ref='$other' WHERE id=$id");
         self::assertFalse($this->act($id, 'task', null, $error));
         self::assertTrue($this->raced());
         self::assertStringContainsString('still creating', (string)$error);
-        self::assertSame('sprout-other', $this->row($id)['task_ref']);
+        self::assertSame($other, $this->row($id)['task_ref']);
         self::assertCount(0, $this->tasks());
     }
 
@@ -373,5 +381,115 @@ final class HandoffsTest extends Base
         self::assertTrue($this->act($id, 'task'));
         self::assertNotContains((int)$this->row($id)['task_id'], [0, $unrelated]);
         self::assertCount(2, $this->tasks());
+    }
+
+    public function testAConcurrentLinkToTheSameTaskCountsAsCreated(): void
+    {
+        // A second "Create the task" (another tab, a manager) links the new task by its reference between Kanboard
+        // saving it and this request's guarded link: the trip has its task, so this request succeeded too.
+        $this->race('UPDATE sprout_handoffs SET task_id', static fn () => 'UPDATE sprout_handoffs SET task_id=(SELECT MAX(id) FROM tasks), task_ref=NULL');
+        $id = $this->trip([], $errors, $notice);
+        self::assertTrue($this->raced());
+        self::assertGreaterThan(0, $id);
+        self::assertNull($notice);
+        self::assertCount(1, $this->tasks());
+        self::assertSame([(int)$this->tasks()[0]['id'], null], [(int)$this->row($id)['task_id'], $this->row($id)['task_ref']]);
+
+        // The same through "Create the task" after the first task was deleted.
+        $this->container['taskModel']->remove((int)$this->tasks()[0]['id']);
+        $this->race('UPDATE sprout_handoffs SET task_id', static fn () => "UPDATE sprout_handoffs SET task_id=(SELECT MAX(id) FROM tasks), task_ref=NULL WHERE id=$id");
+        self::assertTrue($this->act($id, 'task', null, $error));
+        self::assertTrue($this->raced());
+        self::assertNull($error);
+        self::assertSame((int)$this->tasks()[0]['id'], (int)$this->row($id)['task_id']);
+    }
+
+    public function testATripLinkedToAnotherTaskMeanwhileReportsTheNewTask(): void
+    {
+        $column = (int)$this->container['columnModel']->getFirstColumnId($this->p);
+        $other = (int)$this->container['taskCreationModel']->create(['title' => 'Other', 'project_id' => $this->p, 'column_id' => $column]);
+        $this->race('UPDATE sprout_handoffs SET task_id', static fn () => "UPDATE sprout_handoffs SET task_id=$other, task_ref=NULL");
+        $id = $this->trip([], $errors, $notice);
+        self::assertTrue($this->raced());
+        $task = (int)$this->tasks()[1]['id'];
+        self::assertSame('Kanboard created task #'.$task.', but this trip changed meanwhile. Task #'.$task
+            .' stays on the board; delete it if it is a duplicate.', $notice);
+        self::assertSame($other, (int)$this->row($id)['task_id']);
+    }
+
+    public function testOverlappingTripsAreSerializedPerPerson(): void
+    {
+        if (DB_DRIVER === 'sqlite') {
+            self::markTestSkipped('SQLite runs one writing transaction at a time.');
+        }
+        $dsn = (DB_DRIVER === 'mysql' ? 'mysql' : 'pgsql').':host='.DB_HOSTNAME.';dbname='.DB_NAME;
+        $second = new \PDO($dsn, DB_USERNAME, DB_PASSWORD, [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
+        // Another request's transaction tries to take the person's lock without waiting.
+        $free = static function (int $user) use ($second): bool {
+            $second->beginTransaction();
+            try {
+                $second->query('SELECT id FROM users WHERE id='.$user.' FOR UPDATE NOWAIT')->fetchAll();
+                return true;
+            } catch (\PDOException) {
+                return false;
+            } finally {
+                $second->rollBack();
+            }
+        };
+        $seen = null;
+        $member = $this->member;
+        $lead = $this->lead;
+        $this->race('INSERT INTO sprout_handoffs', static function () use (&$seen, $free, $member, $lead): array {
+            $seen = [$free($member), $free($lead)];
+            return [];
+        });
+        $id = $this->trip(['task' => '']);
+        self::assertTrue($this->raced());
+        self::assertGreaterThan(0, $id);
+        self::assertSame([false, true], $seen, 'the person handing off is locked while their trip is checked and written; others are not');
+        self::assertTrue($free($member), 'released on commit');
+    }
+
+    public function testACoverWhoLeftTheProjectNoLongerCovers(): void
+    {
+        $robin = $this->user('robin', Role::PROJECT_MEMBER);
+        $this->as($this->member);
+        $fern = $this->plant(['carer' => (string)$this->member]);
+        $id = $this->trip(['to' => (string)$robin, 'starts' => self::TODAY, 'task' => '']);
+        self::assertSame($robin, $this->garden->plant($this->p, $fern)['cover']['id']);
+        self::assertFalse($this->handoffs->upcoming($this->p)[0]['lost']);
+
+        $this->container['projectUserRoleModel']->removeUser($this->p, $robin);
+        $this->container['memoryCache']->flush();
+        $plant = $this->garden->plant($this->p, $fern);
+        self::assertNull($plant['cover']);
+        self::assertTrue($plant['mine'], 'the carer is back on it');
+        $trip = $this->handoffs->upcoming($this->p)[0];
+        self::assertSame([$id, true], [$trip['id'], $trip['lost']]);
+
+        // Back in the project: covering again.
+        $this->container['projectUserRoleModel']->addUser($this->p, $robin, Role::PROJECT_MEMBER);
+        $this->container['memoryCache']->flush();
+        self::assertSame($robin, $this->garden->plant($this->p, $fern)['cover']['id']);
+    }
+
+    public function testAReservationLeftByAnInterruptedRequestIsReplacedAfterTenMinutes(): void
+    {
+        $id = $this->trip(['task' => '']);
+        $this->container['db']->table('sprout_handoffs')->eq('id', $id)
+            ->update(['want_task' => 1, 'task_ref' => self::reference(self::NOW - 599)]);
+        $trip = $this->handoffs->upcoming($this->p)[0];
+        self::assertSame([true, false], [$trip['pending'], $trip['can_task']]);
+        self::assertFalse($this->act($id, 'task', null, $error));
+        self::assertStringContainsString('still creating', (string)$error);
+        self::assertCount(0, $this->tasks());
+
+        $this->garden->now = self::NOW + 1;
+        $trip = $this->handoffs->upcoming($this->p)[0];
+        self::assertSame([false, true], [$trip['pending'], $trip['can_task']]);
+        self::assertTrue($this->act($id, 'task', null, $error), (string)$error);
+        self::assertCount(1, $this->tasks());
+        self::assertSame([(int)$this->tasks()[0]['id'], null], [(int)$this->row($id)['task_id'], $this->row($id)['task_ref']]);
+        self::assertStringStartsWith('sprout-'.(self::NOW + 1).'-', (string)$this->tasks()[0]['reference']);
     }
 }

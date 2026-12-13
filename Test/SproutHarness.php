@@ -115,6 +115,21 @@ trait SproutHarness
         }];
     }
 
+    /** Statements $fn executes, with Kanboard's request cache emptied first. */
+    private function statements(callable $fn): int
+    {
+        $pdo = $this->container['db']->getConnection();
+        $this->container['memoryCache']->flush();
+        RaceStatement::$executed = 0;
+        $pdo->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [RaceStatement::class]);
+        try {
+            $fn();
+        } finally {
+            $pdo->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [\PDOStatement::class]);
+        }
+        return RaceStatement::$executed;
+    }
+
     private function raced(): bool
     {
         $fired = RaceStatement::$next === null;

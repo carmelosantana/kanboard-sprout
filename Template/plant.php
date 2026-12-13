@@ -94,7 +94,7 @@ $hidden = static function (array $fields) use ($e): string {
                     <label for="sprout-earlier-kind">Care
                         <select id="sprout-earlier-kind" name="kind">
                             <option value="water">Watered</option>
-                            <option value="feed">Fed</option>
+                            <?php if ($plant['feed']): ?><option value="feed">Fed</option><?php endif ?>
                         </select>
                     </label>
                     <label for="sprout-earlier-day">Day

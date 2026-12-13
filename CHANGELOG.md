@@ -9,3 +9,9 @@
 - Log care on an earlier day, browse and remove history, edit, archive with Undo, restore and delete plants.
 - Hand your plants to another project member for a trip, with one task on the board listing the care for each day.
 - Find plants from the Switchboard palette and read due care and history through a personal Kanboard API token.
+- Feeding counts from the day it was turned on, so adding a feed interval to an older plant does not make it overdue.
+- Feed can be logged only for plants with a feeding schedule.
+- A trip whose cover has left the project no longer shows that person as covering.
+- Overlapping trips by the same person are refused under concurrent submits on MySQL and PostgreSQL too.
+- A task reservation left by an interrupted request can be replaced after ten minutes.
+- When two requests create a trip's task at once and both see the same task linked, neither reports a duplicate.

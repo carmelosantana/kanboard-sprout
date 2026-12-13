@@ -46,15 +46,17 @@ final class Days
     }
 
     /**
-     * The next day care is due: the latest logged day plus the interval. With nothing logged, water is due the day
-     * the plant was added and feed one interval later.
+     * The next day care is due: the latest logged day plus the interval. With nothing logged, water is due on $start
+     * (the day the plant was added). Feed starts one interval after $start (the day feeding was turned on), and a
+     * logged feed that would fall due before that day is from an earlier schedule, so it is not counted.
      */
-    public static function due(?string $last, string $added, int $every, bool $feed = false): string
+    public static function due(?string $last, string $start, int $every, bool $feed = false): string
     {
-        if ($last !== null) {
-            return self::add($last, $every);
+        $next = $last !== null ? self::add($last, $every) : null;
+        if (!$feed) {
+            return $next ?? $start;
         }
-        return $feed ? self::add($added, $every) : $added;
+        return $next !== null && $next >= $start ? $next : self::add($start, $every);
     }
 
     /** Days past due: positive when late, 0 on the day, negative before. */

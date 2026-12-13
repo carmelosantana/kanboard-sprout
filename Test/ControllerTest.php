@@ -205,6 +205,13 @@ final class ControllerTest extends Base
             'day' => '2031-02-27', 'back' => 'plant']);
         self::assertSame('plant', self::query($location)['action']);
         self::assertSame('2031-02-27', $this->container['db']->table('sprout_care')->findOneColumn('care_day'));
+        // Earlier care offers feeding only for a plant with a feeding schedule.
+        [$body] = $this->call('plant', ['plant_id' => $fern]);
+        self::assertStringContainsString('<option value="water">Watered</option>', $body);
+        self::assertStringNotContainsString('<option value="feed">', $body);
+        $orchid = $this->plant(['name' => 'Orchid', 'feed_every' => '14']);
+        [$body] = $this->call('plant', ['plant_id' => $orchid]);
+        self::assertStringContainsString('<option value="feed">Fed</option>', $body);
 
         $this->user('viewer', Role::PROJECT_VIEWER);
         $this->forbidden(fn () => $this->call('care', [], $post), 'viewer care');
@@ -257,6 +264,15 @@ final class ControllerTest extends Base
         [$body] = $this->call('index', []);
         self::assertStringContainsString('Lead Example', $body);
         self::assertStringContainsString('Look after the plants', $body);
+        self::assertStringNotContainsString('can no longer tend this garden', $body);
+        // The person covering loses their standard role: the trip says nobody covers.
+        $roles = $this->container['projectUserRoleModel'];
+        $roles->changeUserRole($this->p, $this->lead, Role::PROJECT_VIEWER);
+        $this->container['memoryCache']->flush();
+        [$body] = $this->call('index', []);
+        self::assertStringContainsString('Lead Example can no longer tend this garden, so nobody covers these plants.', $body);
+        $roles->changeUserRole($this->p, $this->lead, Role::PROJECT_MANAGER);
+        $this->container['memoryCache']->flush();
         $trip = (int)$this->container['db']->table('sprout_handoffs')->findOneColumn('id');
         [, $location] = $this->call('handoff', [], ['operation' => 'cancel', 'handoff_id' => $trip, 'revision' => '1']);
         self::assertSame('cancelled', $this->container['db']->table('sprout_handoffs')->findOneColumn('status'));
