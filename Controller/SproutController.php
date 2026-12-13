@@ -205,6 +205,10 @@ final class SproutController extends BaseController
             case 'restore':
                 if ($garden->archive($project, $plant, false, $error)) {
                     $this->flash->success(t('Plant restored with its history.'));
+                    if ($this->field('back') === 'garden') {
+                        $this->response->redirect($this->gardenUrl($project, [], 'plant-'.$plant));
+                        return;
+                    }
                 }
                 break;
             case 'delete':

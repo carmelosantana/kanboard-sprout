@@ -56,6 +56,7 @@ $later = array_values(array_filter($plants, static fn ($p) => !$p['needs']));
             <form method="post" action="<?= $url('update') ?>">
                 <?= $csrf ?>
                 <input type="hidden" name="operation" value="restore">
+                <input type="hidden" name="back" value="garden">
                 <input type="hidden" name="plant_id" value="<?= $archived['id'] ?>">
                 <button type="submit" class="sprout-link">Undo</button>
             </form>
@@ -68,7 +69,7 @@ $later = array_values(array_filter($plants, static fn ($p) => !$p['needs']));
 
     <div class="sprout-line sprout-summary">
         <span><?php if ($archivedView): ?>Archived plants
-            <?php else: ?><strong><?= count($needs) === 1 ? '1 plant needs' : count($needs).' plants need' ?> care</strong> · <?= $e(Days::short($today)) ?><?php endif ?></span>
+            <?php else: ?><strong><?= match (count($needs)) { 0 => 'Nothing needs care', 1 => '1 plant needs care', default => count($needs).' plants need care' } ?></strong> · <?= $e(Days::short($today)) ?><?php endif ?></span>
         <span class="sprout-zone"><i class="fa fa-globe" aria-hidden="true"></i> Garden days follow <?= $e($zone) ?>
             <?php if ($canManage && $userZone !== $zone): ?>
                 <form method="post" class="sprout-inline" action="<?= $url('garden') ?>">
@@ -94,6 +95,7 @@ $later = array_values(array_filter($plants, static fn ($p) => !$p['needs']));
                         <form method="post" class="sprout-actions" action="<?= $url('update') ?>">
                             <?= $csrf ?>
                             <input type="hidden" name="operation" value="restore">
+                <input type="hidden" name="back" value="garden">
                             <input type="hidden" name="plant_id" value="<?= $plant['id'] ?>">
                             <button type="submit" class="sprout-care">Restore</button>
                         </form>
