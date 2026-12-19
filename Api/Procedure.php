@@ -51,18 +51,10 @@ final class Procedure
         if (!is_int($days_ahead) || $days_ahead < 0 || $days_ahead > 60 || !$garden->allowed($project, 'view')) {
             throw new AccessDeniedException();
         }
-        $kind = static fn (?array $k): ?array => $k === null ? null : [
-            'every_days' => $k['every'], 'last_day' => $k['last_day'], 'last_by' => self::person($k['last_user_id'], $k['last_by']),
-            'due_day' => $k['due'], 'days_overdue' => $k['overdue'],
-        ];
         $plants = $garden->due($project, $days_ahead, $offset, $more);
         return [
             'zone' => $garden->zone($project), 'today' => $garden->today($project),
-            'plants' => array_map(static fn (array $p) => [
-                'id' => $p['id'], 'name' => $p['name'], 'room' => $p['room'], 'carer' => $p['carer'],
-                'covered_by' => $p['cover'] ? ['id' => $p['cover']['id'], 'name' => $p['cover']['name'], 'until' => $p['cover']['until']] : null,
-                'water' => $kind($p['water']), 'feed' => $kind($p['feed']),
-            ], $plants),
+            'plants' => array_map(self::plant(...), $plants),
             'next_offset' => $more ? $offset + $garden->duePage : null,
         ];
     }
@@ -81,11 +73,31 @@ final class Procedure
         return [
             'plant' => ['id' => $plant['id'], 'project_id' => $plant['project_id'], 'name' => $plant['name'],
                 'room' => $plant['room'], 'archived' => $plant['archived']],
-            'entries' => array_map(static fn (array $e) => [
-                'id' => $e['id'], 'kind' => $e['kind'], 'day' => $e['day'], 'user' => self::person($e['user_id'], $e['name']),
-                'logged_at' => gmdate('Y-m-d\TH:i:s\Z', $e['at']),
-            ], $entries),
+            'entries' => array_map(self::entry(...), $entries),
             'next_offset' => $more ? $offset + $garden->logPage : null,
+        ];
+    }
+
+    /** One plant of the garden with its schedule, as JSON-RPC and MCP show it. Not a method of either. */
+    public static function plant(array $p): array
+    {
+        $kind = static fn (?array $k): ?array => $k === null ? null : [
+            'every_days' => $k['every'], 'last_day' => $k['last_day'], 'last_by' => self::person($k['last_user_id'], $k['last_by']),
+            'due_day' => $k['due'], 'days_overdue' => $k['overdue'],
+        ];
+        return [
+            'id' => $p['id'], 'name' => $p['name'], 'room' => $p['room'], 'carer' => $p['carer'],
+            'covered_by' => $p['cover'] ? ['id' => $p['cover']['id'], 'name' => $p['cover']['name'], 'until' => $p['cover']['until']] : null,
+            'water' => $kind($p['water']), 'feed' => $kind($p['feed']),
+        ];
+    }
+
+    /** One entry of the care log, as JSON-RPC and MCP show it. Not a method of either. */
+    public static function entry(array $e): array
+    {
+        return [
+            'id' => $e['id'], 'kind' => $e['kind'], 'day' => $e['day'], 'user' => self::person($e['user_id'], $e['name']),
+            'logged_at' => gmdate('Y-m-d\TH:i:s\Z', $e['at']),
         ];
     }
 }

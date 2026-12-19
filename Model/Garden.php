@@ -646,15 +646,16 @@ final class Garden extends Base
     }
 
     /** Plants due on or before today plus $days, earliest first: a page for the API. */
-    public function due(int $project, int $days = 0, int $offset = 0, ?bool &$more = false): array
+    public function due(int $project, int $days = 0, int $offset = 0, ?bool &$more = false, ?int $size = null): array
     {
         $more = false;
+        $size ??= $this->duePage;
         $limit = Days::add($this->today($project), $days);
         $plants = array_values(array_filter($this->garden($project), static fn (array $p) => $p['next'] <= $limit));
         usort($plants, static fn (array $a, array $b) => strcmp($a['next'], $b['next']) ?: strnatcasecmp($a['name'], $b['name'])
             ?: $a['id'] <=> $b['id']);
-        $more = count($plants) > $offset + $this->duePage;
-        return array_slice($plants, $offset, $this->duePage);
+        $more = count($plants) > $offset + $size;
+        return array_slice($plants, $offset, $size);
     }
 
     /** Switchboard: active plants by name or room in the user's active projects. */
