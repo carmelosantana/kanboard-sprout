@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 — 2026-12-19
+
+- Agents can see what is due, log and undo their care, and add, edit, archive and restore plants over MCP with
+  `sprout_read` and `sprout_write`. Needs McpServer 0.7.0.
+- Replaying an upgrade now keeps the feeding dates set since installation.
+
 ## 0.1.0 — 2026-12-13
 
 - List a project's plants by room with how often each needs water and, optionally, feed.
