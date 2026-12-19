@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Replaying an upgrade now keeps the feeding dates set since installation.
+
 ## 0.1.0 — 2026-12-13
 
 - List a project's plants by room with how often each needs water and, optionally, feed.
