@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 — Unreleased
+## 0.2.0 — 2026-12-19
 
 - Agents can see what is due, log and undo their care, and add, edit, archive and restore plants over MCP with
   `sprout_read` and `sprout_write`. Needs McpServer 0.7.0.
